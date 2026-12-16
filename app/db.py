@@ -5,7 +5,8 @@ from pathlib import Path
 
 import aiosqlite
 
-# Демо-услуги: меняйте под себя (название, длительность в минутах, цена в рублях)
+# Демо-услуги: добавляются только при первом запуске (когда таблица services пуста).
+# Дальше услуги управляются из админ-панели бота (кнопка «💼 Услуги»).
 DEFAULT_SERVICES: tuple[tuple[str, int, int], ...] = (
     ("Стрижка", 60, 1500),
     ("Окрашивание", 120, 4500),
@@ -33,7 +34,15 @@ CREATE TABLE IF NOT EXISTS appointments (
     date TEXT NOT NULL,
     time TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    reminded_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS schedule (
+    weekday INTEGER PRIMARY KEY CHECK (weekday BETWEEN 0 AND 6),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    start_hour INTEGER NOT NULL,
+    end_hour INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_appointments_date_status ON appointments(date, status);
@@ -49,16 +58,32 @@ JOIN services s ON s.id = a.service_id
 """
 
 
-async def init_db(db_path: str) -> None:
+async def init_db(db_path: str, work_start: int = 10, work_end: int = 19) -> None:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(db_path) as db:
         await db.executescript(SCHEMA)
+
+        # Миграция для баз, созданных до появления напоминаний
+        cur = await db.execute("PRAGMA table_info(appointments)")
+        columns = {row[1] for row in await cur.fetchall()}
+        if "reminded_at" not in columns:
+            await db.execute("ALTER TABLE appointments ADD COLUMN reminded_at TEXT")
+
         cur = await db.execute("SELECT COUNT(*) FROM services")
-        (count,) = await cur.fetchone()
-        if count == 0:
+        (services_count,) = await cur.fetchone()
+        if services_count == 0:
             await db.executemany(
                 "INSERT INTO services (name, duration_min, price) VALUES (?, ?, ?)",
                 DEFAULT_SERVICES,
+            )
+
+        # График по умолчанию: все дни рабочие, часы из WORK_START/WORK_END
+        cur = await db.execute("SELECT COUNT(*) FROM schedule")
+        (schedule_count,) = await cur.fetchone()
+        if schedule_count == 0:
+            await db.executemany(
+                "INSERT INTO schedule (weekday, enabled, start_hour, end_hour) VALUES (?, 1, ?, ?)",
+                [(weekday, work_start, work_end) for weekday in range(7)],
             )
         await db.commit()
 
@@ -79,10 +104,24 @@ async def _fetchone(db_path: str, sql: str, params: tuple = ()) -> dict | None:
         return dict(row) if row is not None else None
 
 
+# --------------------------------------------------------------------------- #
+# Услуги
+# --------------------------------------------------------------------------- #
+
+
 async def list_services(db_path: str) -> list[dict]:
+    """Активные услуги для клиентов."""
     return await _fetchall(
         db_path,
         "SELECT id, name, duration_min, price FROM services WHERE active = 1 ORDER BY id",
+    )
+
+
+async def list_all_services(db_path: str) -> list[dict]:
+    """Все услуги, включая скрытые, для админ-панели."""
+    return await _fetchall(
+        db_path,
+        "SELECT id, name, duration_min, price, active FROM services ORDER BY id",
     )
 
 
@@ -92,6 +131,88 @@ async def get_service(db_path: str, service_id: int) -> dict | None:
         "SELECT id, name, duration_min, price FROM services WHERE id = ? AND active = 1",
         (service_id,),
     )
+
+
+async def add_service(db_path: str, name: str, duration_min: int, price: int) -> int:
+    async with aiosqlite.connect(db_path) as db:
+        cur = await db.execute(
+            "INSERT INTO services (name, duration_min, price, active) VALUES (?, ?, ?, 1)",
+            (name, duration_min, price),
+        )
+        await db.commit()
+        return int(cur.lastrowid)
+
+
+async def set_service_active(db_path: str, service_id: int, active: bool) -> bool:
+    async with aiosqlite.connect(db_path) as db:
+        cur = await db.execute(
+            "UPDATE services SET active = ? WHERE id = ?",
+            (1 if active else 0, service_id),
+        )
+        await db.commit()
+        return cur.rowcount > 0
+
+
+async def delete_service(db_path: str, service_id: int) -> bool:
+    """Удаляет услугу, только если по ней ещё нет записей."""
+    async with aiosqlite.connect(db_path) as db:
+        cur = await db.execute("SELECT COUNT(*) FROM appointments WHERE service_id = ?", (service_id,))
+        (count,) = await cur.fetchone()
+        if count:
+            return False
+        cur = await db.execute("DELETE FROM services WHERE id = ?", (service_id,))
+        await db.commit()
+        return cur.rowcount > 0
+
+
+# --------------------------------------------------------------------------- #
+# График работы (0 = понедельник ... 6 = воскресенье)
+# --------------------------------------------------------------------------- #
+
+
+async def get_schedule(db_path: str) -> list[dict]:
+    return await _fetchall(
+        db_path,
+        "SELECT weekday, enabled, start_hour, end_hour FROM schedule ORDER BY weekday",
+    )
+
+
+async def get_day_schedule(db_path: str, weekday: int) -> dict | None:
+    return await _fetchone(
+        db_path,
+        "SELECT weekday, enabled, start_hour, end_hour FROM schedule WHERE weekday = ?",
+        (weekday,),
+    )
+
+
+async def update_schedule(
+    db_path: str,
+    weekday: int,
+    *,
+    enabled: bool | None = None,
+    start_hour: int | None = None,
+    end_hour: int | None = None,
+) -> dict | None:
+    current = await get_day_schedule(db_path, weekday)
+    if current is None:
+        return None
+    new_enabled = current["enabled"] if enabled is None else int(bool(enabled))
+    new_start = current["start_hour"] if start_hour is None else int(start_hour)
+    new_end = current["end_hour"] if end_hour is None else int(end_hour)
+    if not (0 <= new_start < new_end <= 24):
+        raise ValueError("Некорректные часы работы: нужно 0 <= start_hour < end_hour <= 24")
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute(
+            "UPDATE schedule SET enabled = ?, start_hour = ?, end_hour = ? WHERE weekday = ?",
+            (new_enabled, new_start, new_end, weekday),
+        )
+        await db.commit()
+    return await get_day_schedule(db_path, weekday)
+
+
+# --------------------------------------------------------------------------- #
+# Записи
+# --------------------------------------------------------------------------- #
 
 
 async def get_busy(db_path: str, day_iso: str) -> list[dict]:
@@ -168,6 +289,10 @@ async def get_all_active(db_path: str, from_day_iso: str) -> list[dict]:
     )
 
 
+async def list_appointments_for_export(db_path: str) -> list[dict]:
+    return await _fetchall(db_path, _APPT_SELECT + " ORDER BY a.date, a.time, a.id")
+
+
 async def set_status(
     db_path: str,
     appt_id: int,
@@ -183,3 +308,33 @@ async def set_status(
         )
         await db.commit()
         return cur.rowcount > 0
+
+
+# --------------------------------------------------------------------------- #
+# Напоминания
+# --------------------------------------------------------------------------- #
+
+
+async def get_due_reminders(db_path: str, now_local: str, until_local: str) -> list[dict]:
+    """Активные записи в окне [now_local, until_local] (формат 'YYYY-MM-DD HH:MM'),
+    по которым ещё не отправляли напоминание."""
+    return await _fetchall(
+        db_path,
+        _APPT_SELECT
+        + """
+        WHERE a.status IN (?, ?) AND a.reminded_at IS NULL
+          AND (a.date || ' ' || a.time) >= ?
+          AND (a.date || ' ' || a.time) <= ?
+        ORDER BY a.date, a.time, a.id
+        """,
+        (*ACTIVE_STATUSES, now_local, until_local),
+    )
+
+
+async def mark_reminded(db_path: str, appt_id: int) -> None:
+    async with aiosqlite.connect(db_path) as db:
+        await db.execute(
+            "UPDATE appointments SET reminded_at = ? WHERE id = ?",
+            (datetime.now(timezone.utc).isoformat(timespec="seconds"), appt_id),
+        )
+        await db.commit()

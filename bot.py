@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sys
 
@@ -13,6 +14,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from app.config import load_settings, resolve_db_path
 from app.db import init_db
 from app.handlers import admin, client
+from app.reminders import reminder_loop
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +27,7 @@ async def main() -> None:
     )
     settings = load_settings()
     db_path = resolve_db_path(settings)
-    await init_db(db_path)
+    await init_db(db_path, work_start=settings.work_start, work_end=settings.work_end)
     logger.info("База данных: %s", db_path)
     if not settings.admin_ids:
         logger.warning("ADMIN_IDS не задан — уведомления о новых записях и /admin работать не будут.")
@@ -44,12 +46,16 @@ async def main() -> None:
     dp.include_router(admin.router)
     dp.include_router(client.router)
 
+    reminders_task = asyncio.create_task(reminder_loop(bot, settings, db_path))
     try:
         await bot.delete_webhook(drop_pending_updates=True)
         me = await bot.get_me()
         logger.info("Бот запущен: @%s", me.username)
         await dp.start_polling(bot)
     finally:
+        reminders_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reminders_task
         await bot.session.close()
 
 

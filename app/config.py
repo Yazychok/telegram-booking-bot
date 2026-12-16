@@ -42,6 +42,8 @@ class Settings:
     db_path: str
     about_text: str
     proxy_url: str | None = None
+    reminder_hours_before: int = 24
+    reminder_poll_seconds: int = 60
 
 
 def load_settings() -> Settings:
@@ -62,6 +64,10 @@ def load_settings() -> Settings:
     if not (0 <= work_start < work_end <= 24):
         raise RuntimeError("Проверьте WORK_START и WORK_END: нужно 0 <= WORK_START < WORK_END <= 24")
 
+    reminder_poll = int(os.getenv("REMINDER_POLL_SECONDS", "60"))
+    if reminder_poll < 10:
+        raise RuntimeError("REMINDER_POLL_SECONDS должен быть не меньше 10")
+
     return Settings(
         bot_token=token,
         admin_ids=_parse_admin_ids(os.getenv("ADMIN_IDS", "")),
@@ -73,6 +79,8 @@ def load_settings() -> Settings:
         db_path=os.getenv("DB_PATH", "data/bot.db").strip() or "data/bot.db",
         about_text=os.getenv("ABOUT_TEXT", "").strip().strip('"') or DEFAULT_ABOUT_TEXT,
         proxy_url=os.getenv("PROXY_URL", "").strip() or None,
+        reminder_hours_before=int(os.getenv("REMINDER_HOURS_BEFORE", "24")),
+        reminder_poll_seconds=reminder_poll,
     )
 
 

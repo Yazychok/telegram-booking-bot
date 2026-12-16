@@ -29,3 +29,14 @@ class NavCB(CallbackData, prefix="nav"):
 class AdminCB(CallbackData, prefix="adm"):
     action: str
     appt_id: int = 0
+
+
+class AdminSvcCB(CallbackData, prefix="asvc"):
+    action: str
+    service_id: int = 0
+
+
+class SchedCB(CallbackData, prefix="sch"):
+    action: str
+    weekday: int
+    value: int = 0

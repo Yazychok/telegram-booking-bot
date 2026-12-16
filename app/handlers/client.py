@@ -44,13 +44,16 @@ def _now(settings: Settings) -> datetime:
 
 
 async def _free_slots(settings: Settings, db_path: str, service: dict, day: date) -> list[str]:
+    day_schedule = await db.get_day_schedule(db_path, day.weekday())
+    if day_schedule is None or not day_schedule["enabled"]:
+        return []
     busy_rows = await db.get_busy(db_path, day.isoformat())
     busy = [(row["time"], row["duration_min"]) for row in busy_rows]
     return generate_slots(
         day,
         _now(settings),
-        work_start=settings.work_start,
-        work_end=settings.work_end,
+        work_start=day_schedule["start_hour"],
+        work_end=day_schedule["end_hour"],
         step_min=settings.slot_step_min,
         duration_min=service["duration_min"],
         busy=busy,
