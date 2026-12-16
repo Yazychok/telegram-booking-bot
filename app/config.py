@@ -41,6 +41,7 @@ class Settings:
     days_ahead: int
     db_path: str
     about_text: str
+    proxy_url: str | None = None
 
 
 def load_settings() -> Settings:
@@ -71,6 +72,7 @@ def load_settings() -> Settings:
         days_ahead=int(os.getenv("DAYS_AHEAD", "10")),
         db_path=os.getenv("DB_PATH", "data/bot.db").strip() or "data/bot.db",
         about_text=os.getenv("ABOUT_TEXT", "").strip().strip('"') or DEFAULT_ABOUT_TEXT,
+        proxy_url=os.getenv("PROXY_URL", "").strip() or None,
     )
 
 

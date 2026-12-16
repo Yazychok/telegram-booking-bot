@@ -6,6 +6,7 @@ import sys
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
@@ -29,7 +30,14 @@ async def main() -> None:
     if not settings.admin_ids:
         logger.warning("ADMIN_IDS не задан — уведомления о новых записях и /admin работать не будут.")
 
-    bot = Bot(token=settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    session = AiohttpSession(proxy=settings.proxy_url) if settings.proxy_url else None
+    bot = Bot(
+        token=settings.bot_token,
+        session=session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    if settings.proxy_url:
+        logger.info("Используется прокси: %s", settings.proxy_url)
     dp = Dispatcher(storage=MemoryStorage())
     dp["settings"] = settings
     dp["db_path"] = db_path
