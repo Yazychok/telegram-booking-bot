@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+from aiogram.fsm.storage.memory import MemoryStorage
+
+from app.config import load_settings, resolve_db_path
+from app.db import init_db
+from app.handlers import admin, client
+
+logger = logging.getLogger(__name__)
+
+
+async def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        stream=sys.stdout,
+    )
+    settings = load_settings()
+    db_path = resolve_db_path(settings)
+    await init_db(db_path)
+    logger.info("База данных: %s", db_path)
+    if not settings.admin_ids:
+        logger.warning("ADMIN_IDS не задан — уведомления о новых записях и /admin работать не будут.")
+
+    bot = Bot(token=settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    dp = Dispatcher(storage=MemoryStorage())
+    dp["settings"] = settings
+    dp["db_path"] = db_path
+    dp.include_router(admin.router)
+    dp.include_router(client.router)
+
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        me = await bot.get_me()
+        logger.info("Бот запущен: @%s", me.username)
+        await dp.start_polling(bot)
+    finally:
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        print("Бот остановлен.")
